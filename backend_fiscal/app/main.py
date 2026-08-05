@@ -1,109 +1,198 @@
+# app/main.py
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
+from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 import jwt
 import os
+import json
 from dotenv import load_dotenv
 
-# Carrega variáveis do arquivo .env
+# Importa nossos módulos
+from app.database import get_db, Venda, ItemVenda, Produto, engine
+from app.models import VendaRequest, LicencaRequest, ProdutoItem
+
 load_dotenv()
 
-# Inicializa o app
 app = FastAPI(
-    title="Backend Fiscal PDV - C/GTK",
-    description="Servidor para emissão de notas e validação de licenças",
+    title="Backend Fiscal PDV - PoC com PyNFe",
+    description="Emite NFC-e (homologação) com Python",
     version="1.0.0"
 )
 
-# Libera CORS para o PDV em C/GTK (Windows) se conectar
+# CORS para o PDV em C (qualquer IP na PoC)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Em produção, coloque o IP do seu PDV aqui
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --- Modelos de Dados (O que o PDV em C vai enviar) ---
-class ProdutoVenda(BaseModel):
-    codigo: str
-    descricao: str
-    quantidade: float
-    valor_unitario: float
+# Chave secreta para JWT (em produção, use variável de ambiente)
+JWT_SECRET = os.getenv("JWT_SECRET", "super_secret_change_me")
+CERT_PATH = os.getenv("CERTIFICADO_PATH", None)  # Ex: "certificado.pfx"
+CERT_PASS = os.getenv("CERTIFICADO_SENHA", "")
 
-class VendaRequest(BaseModel):
-    pdv_id: str
-    numero_caixa: int
-    cliente_cpf: Optional[str] = None
-    produtos: list[ProdutoVenda]
-    forma_pagamento: str  # Ex: "Dinheiro", "Cartão"
-
-class LicencaRequest(BaseModel):
-    chave_licenca: str
-    fingerprint_maquina: str  # MAC + HD Serial
-
-# --- Rota de Saúde (para testar se o servidor está no ar) ---
+# --- Rota de Saúde ---
 @app.get("/health")
 async def health_check():
     return {"status": "online", "timestamp": datetime.now().isoformat()}
 
-# --- Rota de Validação de Licença (SaaS) ---
+# --- Rota de Licença (simplificada para PoC) ---
 @app.post("/validar_licenca")
 async def validar_licenca(dados: LicencaRequest):
-    """
-    O PDV em C envia a chave e o fingerprint.
-    Aqui você consulta o MariaDB/SQLite.
-    """
-    # SIMULAÇÃO: Em produção, busque no banco de dados
-    # Exemplo de validação fake:
-    if dados.chave_licenca == "SAAS-ABCD-1234" and len(dados.fingerprint_maquina) > 5:
-        # Gera um token JWT para o PDV usar nas próximas requisições
-        payload = {
-            "pdv_id": "PDV-001",
-            "exp": datetime.utcnow() + timedelta(hours=24)
-        }
-        token = jwt.encode(payload, os.getenv("JWT_SECRET", "minha_chave_super_secreta"), algorithm="HS256")
-        
-        return {
-            "status": "valid",
-            "store_name": "Mercado do Seu Zé",
-            "expires_at": "2027-12-31",
-            "access_token": token
-        }
-    else:
-        raise HTTPException(status_code=403, detail="Licença inválida ou expirada")
+    if dados.chave_licenca == "SAAS-ABCD-1234":
+        token = jwt.encode(
+            {"pdv_id": "PDV-001", "exp": datetime.utcnow() + timedelta(hours=24)},
+            JWT_SECRET,
+            algorithm="HS256"
+        )
+        return {"status": "valid", "store_name": "PoC Store", "access_token": token}
+    raise HTTPException(status_code=403, detail="Licença inválida")
 
-# --- Rota para Emitir Nota Fiscal (NFC-e) ---
+# --- ROTA PRINCIPAL: EMITIR NOTA (PoC com PyNFe) ---
 @app.post("/emitir_nota")
-async def emitir_nota(venda: VendaRequest):
-    """
-    Recebe a venda do PDV e dispara a emissão da NFC-e.
-    """
-    # 1. Simula o processamento (aqui você chamará o PyNFe)
-    print(f"📥 Recebida venda do PDV: {venda.pdv_id}")
-    print(f"🛒 Total de itens: {len(venda.produtos)}")
-    
-    # 2. Cálculo de totais (exemplo)
-    total_produtos = sum(p.quantidade * p.valor_unitario for p in venda.produtos)
-    
-    # 3. Simula emissão (substitua pelo código do PyNFe depois)
-    # from pynfe.processamento import Processador
-    # from pynfe.entidades import NotaFiscal, Produto
-    # ... seu código fiscal aqui ...
-    
-    # Retorno simulado para o PDV em C/GTK imprimir o cupom
-    return {
-        "status": "autorizado",
-        "chave_acesso": "35240612345678000123550010000012341012345678",  # Chave fake
-        "protocolo": "123456789012345",
-        "total": total_produtos,
-        "danfe_base64": None,  # Aqui viria o PDF do DANFE em Base64
-        "mensagem": "Nota emitida com sucesso (SIMULAÇÃO)"
-    }
+async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
+    try:
+        # 1. Calcula totais
+        total_produtos = sum(p.quantidade * p.valor_unitario for p in venda.produtos)
+        
+        # 2. Cria registro da venda no banco (status pendente)
+        nova_venda = Venda(
+            pdv_id=venda.pdv_id,
+            numero_caixa=venda.numero_caixa,
+            cliente_cpf=venda.cliente_cpf,
+            forma_pagamento=venda.forma_pagamento,
+            total=total_produtos,
+            status="processando"
+        )
+        db.add(nova_venda)
+        db.flush()  # Pega o ID sem commitar ainda
 
-# --- Inicialização (para rodar com uvicorn) ---
+        # 3. Salva os itens da venda
+        for item in venda.produtos:
+            item_venda = ItemVenda(
+                venda_id=nova_venda.id,
+                produto_codigo=item.codigo,
+                descricao=item.descricao,
+                quantidade=item.quantidade,
+                valor_unitario=item.valor_unitario,
+                valor_total=item.quantidade * item.valor_unitario
+            )
+            db.add(item_venda)
+        
+        db.commit()
+        db.refresh(nova_venda)
+
+        # 4. --- EMISSÃO FISCAL (PyNFe) OU SIMULAÇÃO ---
+        chave_acesso = None
+        protocolo = None
+        danfe_pdf = None
+        status_nota = "autorizada" if CERT_PATH else "simulada"
+
+        if CERT_PATH and os.path.exists(CERT_PATH):
+            # Tenta emitir de verdade com PyNFe
+            try:
+                from pynfe.processamento import Processador
+                from pynfe.entidades import NotaFiscal, Produto as PynfeProduto
+                from pynfe.utils import Configuracao
+
+                # Configuração para homologação (ambiente=2)
+                config = Configuracao(
+                    certificado=CERT_PATH,
+                    senha=CERT_PASS,
+                    ambiente=2,  # 1=Produção, 2=Homologação
+                    uf="SP"  # Altere para seu estado
+                )
+
+                # Cria a nota fiscal
+                nf = NotaFiscal(
+                    natureza_operacao="Venda de mercadoria",
+                    modelo=65,  # NFC-e
+                    serie=1,
+                    numero_nf=1,  # Na prática, busque o último número no banco
+                    data_emissao=datetime.now(),
+                    uf="SP",
+                    municipio="SAO PAULO",
+                    cnpj_emitente="12345678000199",  # SEU CNPJ AQUI
+                    razao_social="Minha Loja PoC",
+                    nome_fantasia="Loja PoC",
+                    logradouro="Rua Teste, 123",
+                    numero="123",
+                    bairro="Centro",
+                    cep="01000-000",
+                    municipio_ibge="3550308",
+                    uf_ibge="35",
+                    telefone="1199999999",
+                )
+
+                # Adiciona os produtos
+                for item in venda.produtos:
+                    nf.adicionar_produto(
+                        PynfeProduto(
+                            codigo=item.codigo,
+                            descricao=item.descricao,
+                            quantidade=item.quantidade,
+                            valor_unitario=item.valor_unitario,
+                        )
+                    )
+
+                # Adiciona formas de pagamento (simplificado)
+                nf.adicionar_forma_pagamento(meio_pagamento="01", valor=total_produtos)  # 01 = Dinheiro
+
+                # Processa a emissão
+                processador = Processador(config, nf)
+                resposta = processador.emitir()
+
+                chave_acesso = resposta.chave
+                protocolo = resposta.protocolo
+                status_nota = "autorizada"
+                danfe_pdf = resposta.danfe  # Base64
+
+            except Exception as e:
+                # Se falhar a emissão real, marca como erro mas mantém a venda
+                status_nota = f"erro_emissao: {str(e)}"
+                db.rollback()
+                raise HTTPException(status_code=500, detail=f"Erro ao emitir nota: {str(e)}")
+
+        else:
+            # --- SIMULAÇÃO (para testar sem certificado) ---
+            chave_acesso = "352406" + "0" * 38  # Chave falsa para teste
+            protocolo = "123456789012345"
+            danfe_pdf = None
+            status_nota = "simulada"
+            print("⚠️ SEM CERTIFICADO. Nota SIMULADA gerada.")
+
+        # 5. Atualiza a venda com a chave e status
+        nova_venda.chave_acesso = chave_acesso
+        nova_venda.status = status_nota
+        db.commit()
+        db.refresh(nova_venda)
+
+        # 6. Retorna para o PDV em C
+        return {
+            "status": status_nota,
+            "chave_acesso": chave_acesso,
+            "protocolo": protocolo,
+            "total": total_produtos,
+            "venda_id": nova_venda.id,
+            "danfe_base64": danfe_pdf,  # Se tiver PDF gerado
+            "mensagem": "Nota emitida com sucesso!" if "autorizada" in status_nota else f"Simulação (sem certificado)"
+        }
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Erro interno: {str(e)}")
+
+
+# Rota para listar vendas (útil para debug)
+@app.get("/vendas")
+async def listar_vendas(db: Session = Depends(get_db)):
+    vendas = db.query(Venda).order_by(Venda.id.desc()).limit(10).all()
+    return vendas
+
+# Inicialização
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
