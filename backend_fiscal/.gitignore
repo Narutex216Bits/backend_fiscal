@@ -1,0 +1,21 @@
+# Ambiente Python (não precisamos subir isso)
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+
+# Arquivos sensíveis (com senhas e certificados)
+.env
+*.pfx
+*.p12
+*.crt
+*.key
+
+# Editores
+.vscode/
+.idea/
+
+# Arquivos temporários do sistema
+.DS_Store
+Thumbs.db
