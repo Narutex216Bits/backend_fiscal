@@ -7,6 +7,8 @@ import jwt
 import os
 import json
 from dotenv import load_dotenv
+from pydantic import BaseModel
+from typing import Optional, List
 
 # Importa nossos módulos
 from app.database import get_db, Venda, ItemVenda, Produto, engine
@@ -34,12 +36,96 @@ JWT_SECRET = os.getenv("JWT_SECRET", "super_secret_change_me")
 CERT_PATH = os.getenv("CERTIFICADO_PATH", None)  # Ex: "certificado.pfx"
 CERT_PASS = os.getenv("CERTIFICADO_SENHA", "")
 
-# --- Rota de Saúde ---
+# ====================
+# MODELOS PYDANTIC (adicionais)
+# ====================
+
+class ProdutoCreate(BaseModel):
+    codigo: str
+    descricao: str
+    preco: float
+    estoque: float = 0
+
+class ProdutoUpdate(BaseModel):
+    descricao: Optional[str] = None
+    preco: Optional[float] = None
+    estoque: Optional[float] = None
+
+# ====================
+# ENDPOINTS DE PRODUTOS
+# ====================
+
+@app.get("/produtos")
+async def listar_produtos(db: Session = Depends(get_db)):
+    """Lista todos os produtos cadastrados"""
+    produtos = db.query(Produto).all()
+    return produtos
+
+@app.post("/produtos")
+async def criar_produto(produto: ProdutoCreate, db: Session = Depends(get_db)):
+    """Cadastra um novo produto"""
+    # Verifica se já existe produto com esse código
+    existente = db.query(Produto).filter(Produto.codigo == produto.codigo).first()
+    if existente:
+        raise HTTPException(status_code=400, detail="Já existe um produto com este código")
+    
+    novo = Produto(
+        codigo=produto.codigo,
+        descricao=produto.descricao,
+        preco=produto.preco,
+        estoque=produto.estoque
+    )
+    db.add(novo)
+    db.commit()
+    db.refresh(novo)
+    return novo
+
+@app.get("/produtos/{codigo}")
+async def buscar_produto(codigo: str, db: Session = Depends(get_db)):
+    """Busca um produto pelo código (ex: '001')"""
+    produto = db.query(Produto).filter(Produto.codigo == codigo).first()
+    if not produto:
+        raise HTTPException(status_code=404, detail="Produto não encontrado")
+    return produto
+
+@app.put("/produtos/{codigo}")
+async def atualizar_produto(codigo: str, dados: ProdutoUpdate, db: Session = Depends(get_db)):
+    """Atualiza descrição, preço ou estoque de um produto"""
+    produto = db.query(Produto).filter(Produto.codigo == codigo).first()
+    if not produto:
+        raise HTTPException(status_code=404, detail="Produto não encontrado")
+    
+    if dados.descricao is not None:
+        produto.descricao = dados.descricao
+    if dados.preco is not None:
+        produto.preco = dados.preco
+    if dados.estoque is not None:
+        produto.estoque = dados.estoque
+    
+    db.commit()
+    db.refresh(produto)
+    return produto
+
+@app.get("/estoque/{codigo}")
+async def consultar_estoque(codigo: str, db: Session = Depends(get_db)):
+    """Retorna o estoque atual de um produto"""
+    produto = db.query(Produto).filter(Produto.codigo == codigo).first()
+    if not produto:
+        raise HTTPException(status_code=404, detail="Produto não encontrado")
+    return {"codigo": produto.codigo, "descricao": produto.descricao, "estoque": produto.estoque}
+
+# ====================
+# ROTA DE SAÚDE
+# ====================
+
 @app.get("/health")
 async def health_check():
     return {"status": "online", "timestamp": datetime.now().isoformat()}
 
-# --- Rota de Licença (simplificada para PoC) ---
+# ====================
+# VALIDAÇÃO DE LICENÇA (simulada)
+# ====================
+
 @app.post("/validar_licenca")
 async def validar_licenca(dados: LicencaRequest):
     if dados.chave_licenca == "SAAS-ABCD-1234":
@@ -51,7 +137,10 @@ async def validar_licenca(dados: LicencaRequest):
         return {"status": "valid", "store_name": "PoC Store", "access_token": token}
     raise HTTPException(status_code=403, detail="Licença inválida")
 
-# --- ROTA PRINCIPAL: EMITIR NOTA (PoC com PyNFe) ---
+# ====================
+# EMISSÃO DE NOTA FISCAL
+# ====================
+
 @app.post("/emitir_nota")
 async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
     try:
@@ -139,7 +228,7 @@ async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
                     )
 
                 # Adiciona formas de pagamento (simplificado)
-                nf.adicionar_forma_pagamento(meio_pagamento="01", valor=total_produtos)  # 01 = Dinheiro
+                nf.adicionar_forma_pagamento(meio_pagamento="01", valor=total_produtos)
 
                 # Processa a emissão
                 processador = Processador(config, nf)
@@ -148,17 +237,16 @@ async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
                 chave_acesso = resposta.chave
                 protocolo = resposta.protocolo
                 status_nota = "autorizada"
-                danfe_pdf = resposta.danfe  # Base64
+                danfe_pdf = resposta.danfe
 
             except Exception as e:
-                # Se falhar a emissão real, marca como erro mas mantém a venda
                 status_nota = f"erro_emissao: {str(e)}"
                 db.rollback()
                 raise HTTPException(status_code=500, detail=f"Erro ao emitir nota: {str(e)}")
 
         else:
             # --- SIMULAÇÃO (para testar sem certificado) ---
-            chave_acesso = "352406" + "0" * 38  # Chave falsa para teste
+            chave_acesso = "352406" + "0" * 38
             protocolo = "123456789012345"
             danfe_pdf = None
             status_nota = "simulada"
@@ -177,7 +265,7 @@ async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
             "protocolo": protocolo,
             "total": total_produtos,
             "venda_id": nova_venda.id,
-            "danfe_base64": danfe_pdf,  # Se tiver PDF gerado
+            "danfe_base64": danfe_pdf,
             "mensagem": "Nota emitida com sucesso!" if "autorizada" in status_nota else f"Simulação (sem certificado)"
         }
 
@@ -185,14 +273,93 @@ async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Erro interno: {str(e)}")
 
+        import json
+import os
+from datetime import datetime, timedelta
+import requests
 
-# Rota para listar vendas (útil para debug)
+# Arquivo onde guardamos o cache da licença
+CACHE_FILE = "license_cache.json"
+# Período de graça (dias) – se não conseguir validar com a nuvem
+GRACE_DAYS = 7
+
+def carregar_cache_licenca():
+    if os.path.exists(CACHE_FILE):
+        with open(CACHE_FILE, "r") as f:
+            return json.load(f)
+    return None
+
+def salvar_cache_licenca(dados):
+    with open(CACHE_FILE, "w") as f:
+        json.dump(dados, f)
+
+def validar_licenca_com_cache(chave_licenca, fingerprint):
+    cache = carregar_cache_licenca()
+    
+    # Se o cache existe e é válido
+    if cache and cache.get("status") == "valid":
+        # Verifica se ainda está dentro da data de expiração
+        expiracao = datetime.fromisoformat(cache.get("expiracao", "2000-01-01"))
+        if datetime.now() < expiracao:
+            return cache  # Válido
+    
+    # Se não tem cache ou expirou, tenta validar com a nuvem
+    try:
+        url = os.getenv("RENDER_VALIDATE_URL", "https://seu-backend-render.com/validar_licenca")
+        payload = {"chave_licenca": chave_licenca, "fingerprint": fingerprint}
+        response = requests.post(url, json=payload, timeout=5)
+        if response.status_code == 200:
+            dados = response.json()
+            if dados.get("status") == "valid":
+                # Adiciona uma data de expiração para o cache (ex: 24 horas)
+                dados["expiracao"] = (datetime.now() + timedelta(hours=24)).isoformat()
+                salvar_cache_licenca(dados)
+                return dados
+    except Exception as e:
+        # Se a nuvem não responder e o cache existir, entra em período de graça
+        if cache and cache.get("status") == "valid":
+            # Verifica se o cache tem data de "ultima_validação" para contar os dias de graça
+            ultima_val = cache.get("ultima_validacao", None)
+            if ultima_val:
+                ultima = datetime.fromisoformat(ultima_val)
+                if datetime.now() < ultima + timedelta(days=GRACE_DAYS):
+                    # Renova o cache (mantém válido)
+                    cache["expiracao"] = (datetime.now() + timedelta(hours=24)).isoformat()
+                    salvar_cache_licenca(cache)
+                    return cache
+    
+    # Se chegou aqui, a licença não é válida
+    return {"status": "invalid"}
+
+@app.post("/validar_licenca_local")
+async def validar_licenca_local(dados: LicencaRequest):
+    resultado = validar_licenca_com_cache(dados.chave_licenca, dados.fingerprint_maquina)
+    if resultado.get("status") == "valid":
+        # Gera um token JWT local para o PDV usar
+        token = jwt.encode(
+            {"chave": dados.chave_licenca, "exp": datetime.utcnow() + timedelta(hours=24)},
+            JWT_SECRET,
+            algorithm="HS256"
+        )
+        return {"status": "valid", "store_name": resultado.get("store_name"), "access_token": token}
+    else:
+        raise HTTPException(status_code=403, detail="Licença inválida ou expirada")
+
+# ====================
+# LISTAGEM DE VENDAS (debug)
+# ====================
+
 @app.get("/vendas")
 async def listar_vendas(db: Session = Depends(get_db)):
     vendas = db.query(Venda).order_by(Venda.id.desc()).limit(10).all()
     return vendas
 
-# Inicialização
+
+
+# ====================
+# INICIALIZAÇÃO
+# ====================
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
