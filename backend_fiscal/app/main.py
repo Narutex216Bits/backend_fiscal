@@ -9,6 +9,7 @@ import json
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from typing import Optional, List
+import requests  # necessário para as funções de licença
 
 # Importa nossos módulos
 from app.database import get_db, Venda, ItemVenda, Produto, engine
@@ -50,6 +51,62 @@ class ProdutoUpdate(BaseModel):
     descricao: Optional[str] = None
     preco: Optional[float] = None
     estoque: Optional[float] = None
+
+# ====================
+# FUNÇÕES DE VALIDAÇÃO DE LICENÇA COM CACHE
+# ====================
+
+CACHE_FILE = "license_cache.json"
+GRACE_DAYS = 7
+
+def carregar_cache_licenca():
+    if os.path.exists(CACHE_FILE):
+        with open(CACHE_FILE, "r") as f:
+            return json.load(f)
+    return None
+
+def salvar_cache_licenca(dados):
+    with open(CACHE_FILE, "w") as f:
+        json.dump(dados, f)
+
+def validar_licenca_com_cache(chave_licenca, fingerprint):
+    cache = carregar_cache_licenca()
+    
+    # Se o cache existe e é válido
+    if cache and cache.get("status") == "valid":
+        # Verifica se ainda está dentro da data de expiração
+        expiracao = datetime.fromisoformat(cache.get("expiracao", "2000-01-01"))
+        if datetime.now() < expiracao:
+            return cache  # Válido
+    
+    # Se não tem cache ou expirou, tenta validar com a nuvem
+    try:
+        url = os.getenv("RENDER_VALIDATE_URL", "https://seu-backend-render.com/validar_licenca")
+        payload = {"chave_licenca": chave_licenca, "fingerprint": fingerprint}
+        response = requests.post(url, json=payload, timeout=5)
+        if response.status_code == 200:
+            dados = response.json()
+            if dados.get("status") == "valid":
+                # Adiciona uma data de expiração para o cache (ex: 24 horas)
+                dados["expiracao"] = (datetime.now() + timedelta(hours=24)).isoformat()
+                dados["ultima_validacao"] = datetime.now().isoformat()
+                salvar_cache_licenca(dados)
+                return dados
+    except Exception as e:
+        # Se a nuvem não responder e o cache existir, entra em período de graça
+        if cache and cache.get("status") == "valid":
+            # Verifica se o cache tem data de "ultima_validacao" para contar os dias de graça
+            ultima_val = cache.get("ultima_validacao", None)
+            if ultima_val:
+                ultima = datetime.fromisoformat(ultima_val)
+                if datetime.now() < ultima + timedelta(days=GRACE_DAYS):
+                    # Renova o cache (mantém válido)
+                    cache["expiracao"] = (datetime.now() + timedelta(hours=24)).isoformat()
+                    salvar_cache_licenca(cache)
+                    return cache
+    
+    # Se chegou aqui, a licença não é válida
+    return {"status": "invalid"}
 
 # ====================
 # ENDPOINTS DE PRODUTOS
@@ -123,19 +180,22 @@ async def health_check():
     return {"status": "online", "timestamp": datetime.now().isoformat()}
 
 # ====================
-# VALIDAÇÃO DE LICENÇA (simulada)
+# VALIDAÇÃO DE LICENÇA (via cache + Firebase)
 # ====================
 
-@app.post("/validar_licenca")
-async def validar_licenca(dados: LicencaRequest):
-    if dados.chave_licenca == "SAAS-ABCD-1234":
+@app.post("/validar_licenca_local")
+async def validar_licenca_local(dados: LicencaRequest):
+    resultado = validar_licenca_com_cache(dados.chave_licenca, dados.fingerprint_maquina)
+    if resultado.get("status") == "valid":
+        # Gera um token JWT local para o PDV usar
         token = jwt.encode(
-            {"pdv_id": "PDV-001", "exp": datetime.utcnow() + timedelta(hours=24)},
+            {"chave": dados.chave_licenca, "exp": datetime.utcnow() + timedelta(hours=24)},
             JWT_SECRET,
             algorithm="HS256"
         )
-        return {"status": "valid", "store_name": "PoC Store", "access_token": token}
-    raise HTTPException(status_code=403, detail="Licença inválida")
+        return {"status": "valid", "store_name": resultado.get("store_name"), "access_token": token}
+    else:
+        raise HTTPException(status_code=403, detail="Licença inválida ou expirada")
 
 # ====================
 # EMISSÃO DE NOTA FISCAL
@@ -246,7 +306,9 @@ async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
 
         else:
             # --- SIMULAÇÃO (para testar sem certificado) ---
-            chave_acesso = "352406" + "0" * 38
+            # Gera uma chave única para evitar duplicidade
+            timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+            chave_acesso = f"352406{timestamp:0<38}"[:44]  # Chave com 44 dígitos
             protocolo = "123456789012345"
             danfe_pdf = None
             status_nota = "simulada"
@@ -273,78 +335,6 @@ async def emitir_nota(venda: VendaRequest, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Erro interno: {str(e)}")
 
-        import json
-import os
-from datetime import datetime, timedelta
-import requests
-
-# Arquivo onde guardamos o cache da licença
-CACHE_FILE = "license_cache.json"
-# Período de graça (dias) – se não conseguir validar com a nuvem
-GRACE_DAYS = 7
-
-def carregar_cache_licenca():
-    if os.path.exists(CACHE_FILE):
-        with open(CACHE_FILE, "r") as f:
-            return json.load(f)
-    return None
-
-def salvar_cache_licenca(dados):
-    with open(CACHE_FILE, "w") as f:
-        json.dump(dados, f)
-
-def validar_licenca_com_cache(chave_licenca, fingerprint):
-    cache = carregar_cache_licenca()
-    
-    # Se o cache existe e é válido
-    if cache and cache.get("status") == "valid":
-        # Verifica se ainda está dentro da data de expiração
-        expiracao = datetime.fromisoformat(cache.get("expiracao", "2000-01-01"))
-        if datetime.now() < expiracao:
-            return cache  # Válido
-    
-    # Se não tem cache ou expirou, tenta validar com a nuvem
-    try:
-        url = os.getenv("RENDER_VALIDATE_URL", "https://seu-backend-render.com/validar_licenca")
-        payload = {"chave_licenca": chave_licenca, "fingerprint": fingerprint}
-        response = requests.post(url, json=payload, timeout=5)
-        if response.status_code == 200:
-            dados = response.json()
-            if dados.get("status") == "valid":
-                # Adiciona uma data de expiração para o cache (ex: 24 horas)
-                dados["expiracao"] = (datetime.now() + timedelta(hours=24)).isoformat()
-                salvar_cache_licenca(dados)
-                return dados
-    except Exception as e:
-        # Se a nuvem não responder e o cache existir, entra em período de graça
-        if cache and cache.get("status") == "valid":
-            # Verifica se o cache tem data de "ultima_validação" para contar os dias de graça
-            ultima_val = cache.get("ultima_validacao", None)
-            if ultima_val:
-                ultima = datetime.fromisoformat(ultima_val)
-                if datetime.now() < ultima + timedelta(days=GRACE_DAYS):
-                    # Renova o cache (mantém válido)
-                    cache["expiracao"] = (datetime.now() + timedelta(hours=24)).isoformat()
-                    salvar_cache_licenca(cache)
-                    return cache
-    
-    # Se chegou aqui, a licença não é válida
-    return {"status": "invalid"}
-
-@app.post("/validar_licenca_local")
-async def validar_licenca_local(dados: LicencaRequest):
-    resultado = validar_licenca_com_cache(dados.chave_licenca, dados.fingerprint_maquina)
-    if resultado.get("status") == "valid":
-        # Gera um token JWT local para o PDV usar
-        token = jwt.encode(
-            {"chave": dados.chave_licenca, "exp": datetime.utcnow() + timedelta(hours=24)},
-            JWT_SECRET,
-            algorithm="HS256"
-        )
-        return {"status": "valid", "store_name": resultado.get("store_name"), "access_token": token}
-    else:
-        raise HTTPException(status_code=403, detail="Licença inválida ou expirada")
-
 # ====================
 # LISTAGEM DE VENDAS (debug)
 # ====================
@@ -353,8 +343,6 @@ async def validar_licenca_local(dados: LicencaRequest):
 async def listar_vendas(db: Session = Depends(get_db)):
     vendas = db.query(Venda).order_by(Venda.id.desc()).limit(10).all()
     return vendas
-
-
 
 # ====================
 # INICIALIZAÇÃO
