@@ -1,14 +1,18 @@
+// src/api.c
 #include <curl/curl.h>
 #include <string.h>
 #include <stdlib.h>
 #include <json-c/json.h>
 #include "config.h"
+#include "api.h"   // <-- ESSENCIAL: inclui as declarações
 
+// Estrutura para capturar resposta
 struct MemoryStruct {
     char *memory;
     size_t size;
 };
 
+// Callback para escrita
 static size_t WriteMemoryCallback(void *contents, size_t size, size_t nmemb, void *userp) {
     size_t realsize = size * nmemb;
     struct MemoryStruct *mem = (struct MemoryStruct *)userp;
@@ -23,6 +27,10 @@ static size_t WriteMemoryCallback(void *contents, size_t size, size_t nmemb, voi
 
     return realsize;
 }
+
+// =====================================================
+// FUNÇÕES BÁSICAS HTTP (GET e POST)
+// =====================================================
 
 char* fazer_get(const char *url) {
     CURL *curl;
@@ -94,16 +102,60 @@ char* fazer_post(const char *url, const char *json_data, const char *token) {
     return chunk.memory;
 }
 
-// Função específica para listar produtos
+// =====================================================
+// VARIÁVEL GLOBAL PARA URL DINÂMICA (definida aqui)
+// =====================================================
+static char current_server_url[256] = "http://localhost:8000";
+
+void set_server_url(const char *url) {
+    if (!url) return;
+    strncpy(current_server_url, url, sizeof(current_server_url) - 1);
+    current_server_url[sizeof(current_server_url) - 1] = '\0';
+}
+
+// =====================================================
+// FUNÇÕES DA API (usam current_server_url)
+// =====================================================
+
 char* api_listar_produtos() {
-    char url[256];
-    snprintf(url, sizeof(url), "%s%s", SERVER_URL, ENDPOINT_PRODUTOS);
+    char url[512];
+    snprintf(url, sizeof(url), "%s%s", current_server_url, ENDPOINT_PRODUTOS);
     return fazer_get(url);
 }
 
-// Função específica para emitir nota
+char* api_buscar_produto(const char *codigo) {
+    if (!codigo || strlen(codigo) == 0) return strdup("{\"erro\":\"Código vazio\"}");
+    char url[512];
+    snprintf(url, sizeof(url), "%s/produtos/%s", current_server_url, codigo);
+    return fazer_get(url);
+}
+
 char* api_emitir_nota(const char *json_venda, const char *token) {
-    char url[256];
-    snprintf(url, sizeof(url), "%s%s", SERVER_URL, ENDPOINT_EMITIR_NOTA);
+    char url[512];
+    snprintf(url, sizeof(url), "%s%s", current_server_url, ENDPOINT_EMITIR_NOTA);
     return fazer_post(url, json_venda, token);
 }
+
+char* api_validar_licenca(const char *chave, const char *fingerprint) {
+    char url[512];
+    char json[512];
+    snprintf(url, sizeof(url), "%s%s", current_server_url, ENDPOINT_VALIDAR_LICENCA);
+    snprintf(json, sizeof(json), 
+             "{\"chave_licenca\":\"%s\", \"fingerprint_maquina\":\"%s\"}",
+             chave, fingerprint);
+    return fazer_post(url, json, NULL);
+}
+
+// src/api.c (adicione no final)
+char* api_obter_configuracoes() {
+    char url[512];
+    snprintf(url, sizeof(url), "%s/configuracoes", current_server_url);
+    return fazer_get(url);
+}
+
+char* api_salvar_configuracoes(const char *json_data) {
+    char url[512];
+    snprintf(url, sizeof(url), "%s/configuracoes", current_server_url);
+    return fazer_post(url, json_data, NULL);
+}
+
