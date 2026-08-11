@@ -1,32 +1,27 @@
 # app/database.py
-import os  # <--- ISSO ESTAVA FALTANDO!
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey
+import os
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey, Text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
-from dotenv import load_dotenv  # <--- Para carregar o .env
+from dotenv import load_dotenv
 
-# Carrega as variáveis do arquivo .env
 load_dotenv()
 
-# Pega a URL do banco da variável de ambiente, ou usa SQLite como fallback
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./pdv.db")
 
-# Configuração específica para SQLite (se for o caso)
 connect_args = {}
 if DATABASE_URL.startswith("sqlite"):
     connect_args = {"check_same_thread": False}
 
-# Cria o engine
 engine = create_engine(DATABASE_URL, connect_args=connect_args)
-
-# Sessão
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-# Base para os modelos
 Base = declarative_base()
 
-# --- Modelos das tabelas ---
+# ====================
+# MODELOS
+# ====================
+
 class Produto(Base):
     __tablename__ = "produtos"
 
@@ -60,10 +55,19 @@ class ItemVenda(Base):
     valor_unitario = Column(Float)
     valor_total = Column(Float)
 
-# Cria as tabelas (se não existirem)
+class Configuracao(Base):
+    __tablename__ = "configuracoes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    chave = Column(String(50), unique=True, index=True, nullable=False)
+    valor = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+# Cria todas as tabelas (se não existirem)
 Base.metadata.create_all(bind=engine)
 
-# Função para obter a sessão do banco (dependência do FastAPI)
+# Dependência do FastAPI
 def get_db():
     db = SessionLocal()
     try:
