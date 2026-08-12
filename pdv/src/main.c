@@ -3,11 +3,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include "interface.h"   // <-- ESSENCIAL
+#include "interface.h"
 #include "api.h"
 #include "config.h"
-
-// ... resto do código (mantenha igual)
 
 // Variável global para a URL do servidor (dinâmica)
 char g_server_url[512] = "http://localhost:8000";
@@ -46,14 +44,12 @@ int exibir_janela_configuracao(char *server_url, size_t size) {
     
     content_area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     
-    // Substituído gtk_vbox_new por gtk_box_new
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
     gtk_container_add(GTK_CONTAINER(content_area), vbox);
     
     label = gtk_label_new("Digite o IP do servidor backend:");
     gtk_box_pack_start(GTK_BOX(vbox), label, FALSE, FALSE, 5);
     
-    // Substituído gtk_hbox_new por gtk_box_new
     hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     entry = gtk_entry_new();
     gtk_entry_set_width_chars(GTK_ENTRY(entry), 20);
@@ -105,7 +101,10 @@ int main(int argc, char *argv[]) {
     // 4. Cria a janela principal do PDV
     GtkWidget *window = criar_janela_principal();
 
-    // 5. Entra no loop principal do GTK
+    // 5. Suprime o warning de variável não usada (opcional)
+    (void)window;
+
+    // 6. Entra no loop principal do GTK
     gtk_main();
 
     return 0;

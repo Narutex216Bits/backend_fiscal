@@ -1,4 +1,4 @@
-// src/interface.c - Versão com Glade (carrega main.glade)
+// src/interface.c - Versão MANUAL (com botão Nova Venda)
 #include <gtk/gtk.h>
 #include <string.h>
 #include <stdlib.h>
@@ -23,13 +23,32 @@ typedef struct {
     GtkWidget *spin_quantidade;
     GtkWidget *label_total;
     GtkWidget *text_view_log;
-    GtkWidget *box_pgto;
+    GtkWidget *combo_pgto;
     double total_venda;
     int num_itens;
     ItemVenda itens[MAX_ITENS];
 } PDVData;
 
 static PDVData *pdv_data = NULL;
+
+// Preenche a combobox com opções de pagamento
+static void preencher_combo_pagamento(GtkComboBox *combo) {
+    GtkListStore *store = gtk_list_store_new(1, G_TYPE_STRING);
+    gtk_combo_box_set_model(combo, GTK_TREE_MODEL(store));
+    g_object_unref(store);
+
+    GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
+    gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(combo), renderer, TRUE);
+    gtk_cell_layout_set_attributes(GTK_CELL_LAYOUT(combo), renderer, "text", 0, NULL);
+
+    GtkTreeIter iter;
+    const char *opcoes[] = {"Dinheiro", "Cartão Crédito", "Cartão Débito", "Pix"};
+    for (int i = 0; i < 4; i++) {
+        gtk_list_store_append(store, &iter);
+        gtk_list_store_set(store, &iter, 0, opcoes[i], -1);
+    }
+    gtk_combo_box_set_active(combo, 0);
+}
 
 void adicionar_item(PDVData *pdv, const char *codigo, const char *descricao,
                      double quantidade, double valor_unitario) {
@@ -126,8 +145,8 @@ void on_finalizar_venda(GtkButton *button, gpointer user_data) {
 
     const char *forma_pagamento = "Dinheiro";
     GtkTreeIter it;
-    if (gtk_combo_box_get_active_iter(GTK_COMBO_BOX(pdv->box_pgto), &it)) {
-        GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(pdv->box_pgto));
+    if (gtk_combo_box_get_active_iter(GTK_COMBO_BOX(pdv->combo_pgto), &it)) {
+        GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(pdv->combo_pgto));
         gtk_tree_model_get(model, &it, 0, &forma_pagamento, -1);
     }
 
@@ -193,10 +212,29 @@ void on_finalizar_venda(GtkButton *button, gpointer user_data) {
     free(resposta);
     json_object_put(root);
 
+    // Reseta a venda (já incluso)
     pdv->num_itens = 0;
     pdv->total_venda = 0;
     gtk_label_set_text(GTK_LABEL(pdv->label_total), "Total: R$ 0.00");
     gtk_text_buffer_insert(buffer, &iter, "🔄 Venda finalizada. Pronto para nova venda.\n", -1);
+}
+
+// ============================================================
+// Função para iniciar uma nova venda (limpa a lista sem enviar)
+// ============================================================
+void on_nova_venda(GtkButton *button, gpointer user_data) {
+    PDVData *pdv = (PDVData *)user_data;
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(pdv->text_view_log));
+    GtkTextIter iter;
+    gtk_text_buffer_get_end_iter(buffer, &iter);
+
+    pdv->num_itens = 0;
+    pdv->total_venda = 0;
+    gtk_label_set_text(GTK_LABEL(pdv->label_total), "Total: R$ 0.00");
+    gtk_entry_set_text(GTK_ENTRY(pdv->entry_codigo), "");
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(pdv->spin_quantidade), 1);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(pdv->combo_pgto), 0);
+    gtk_text_buffer_insert(buffer, &iter, "🔄 Nova venda iniciada. Lista limpa.\n", -1);
 }
 
 void on_abrir_admin(GtkButton *button, gpointer user_data) {
@@ -205,74 +243,83 @@ void on_abrir_admin(GtkButton *button, gpointer user_data) {
 }
 
 GtkWidget* criar_janela_principal() {
-    GtkBuilder *builder;
-    GtkWidget *window;
-    GError *error = NULL;
-
-    builder = gtk_builder_new();
-    if (!gtk_builder_add_from_file(builder, "main.glade", &error)) {
-        g_printerr("❌ Erro ao carregar main.glade: %s\n", error->message);
-        g_error_free(error);
-        return NULL;
-    }
-
-    window = GTK_WIDGET(gtk_builder_get_object(builder, "janela_principal"));
-    if (!window) {
-        g_printerr("❌ Widget 'janela_principal' não encontrado.\n");
-        g_object_unref(builder);
-        return NULL;
-    }
-
     pdv_data = g_malloc0(sizeof(PDVData));
     pdv_data->num_itens = 0;
     pdv_data->total_venda = 0;
 
-    pdv_data->entry_codigo = GTK_WIDGET(gtk_builder_get_object(builder, "txt_codigo"));
-    pdv_data->spin_quantidade = GTK_WIDGET(gtk_builder_get_object(builder, "spin_quantidade"));
-    pdv_data->label_total = GTK_WIDGET(gtk_builder_get_object(builder, "label_total"));
-    pdv_data->text_view_log = GTK_WIDGET(gtk_builder_get_object(builder, "textview_log"));
-    pdv_data->box_pgto = GTK_WIDGET(gtk_builder_get_object(builder, "box_pgto"));
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(window), "NexusFiscal - PDV");
+    gtk_window_set_default_size(GTK_WINDOW(window), 700, 500);
+    gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
+    g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 
-    if (!pdv_data->entry_codigo || !pdv_data->spin_quantidade || !pdv_data->label_total ||
-        !pdv_data->text_view_log || !pdv_data->box_pgto) {
-        g_printerr("❌ Algum widget não foi encontrado no Glade.\n");
-        g_object_unref(builder);
-        free(pdv_data);
-        return NULL;
-    }
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    gtk_container_add(GTK_CONTAINER(window), vbox);
 
-    // Preenche combobox
-    GtkListStore *store = gtk_list_store_new(1, G_TYPE_STRING);
-    gtk_combo_box_set_model(GTK_COMBO_BOX(pdv_data->box_pgto), GTK_TREE_MODEL(store));
-    g_object_unref(store);
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 5);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 5);
+    gtk_box_pack_start(GTK_BOX(vbox), grid, FALSE, FALSE, 5);
 
-    GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
-    gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(pdv_data->box_pgto), renderer, TRUE);
-    gtk_cell_layout_set_attributes(GTK_CELL_LAYOUT(pdv_data->box_pgto), renderer, "text", 0, NULL);
+    // Linha 0: Código e Quantidade
+    GtkWidget *label_codigo = gtk_label_new("Código:");
+    gtk_grid_attach(GTK_GRID(grid), label_codigo, 0, 0, 1, 1);
+    pdv_data->entry_codigo = gtk_entry_new();
+    gtk_entry_set_width_chars(GTK_ENTRY(pdv_data->entry_codigo), 15);
+    gtk_grid_attach(GTK_GRID(grid), pdv_data->entry_codigo, 1, 0, 1, 1);
 
-    GtkTreeIter iter;
-    const char *opcoes[] = {"Dinheiro", "Cartão Crédito", "Cartão Débito", "Pix"};
-    for (int i = 0; i < 4; i++) {
-        gtk_list_store_append(store, &iter);
-        gtk_list_store_set(store, &iter, 0, opcoes[i], -1);
-    }
-    gtk_combo_box_set_active(GTK_COMBO_BOX(pdv_data->box_pgto), 0);
+    GtkWidget *label_qtde = gtk_label_new("Qtd:");
+    gtk_grid_attach(GTK_GRID(grid), label_qtde, 2, 0, 1, 1);
+    pdv_data->spin_quantidade = gtk_spin_button_new_with_range(1, 999, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(pdv_data->spin_quantidade), 1);
+    gtk_grid_attach(GTK_GRID(grid), pdv_data->spin_quantidade, 3, 0, 1, 1);
 
-    // Conecta sinais
-    GtkWidget *btn_add = GTK_WIDGET(gtk_builder_get_object(builder, "btn_adicionar"));
-    GtkWidget *btn_final = GTK_WIDGET(gtk_builder_get_object(builder, "btn_finalizar"));
-    GtkWidget *btn_admin = GTK_WIDGET(gtk_builder_get_object(builder, "btn_admin"));
+    // Linha 1: Botões Adicionar, Finalizar e Nova Venda
+    GtkWidget *btn_adicionar = gtk_button_new_with_label("➕ Adicionar");
+    // Após criar pdv_data->entry_codigo
+g_signal_connect(pdv_data->entry_codigo, "activate", G_CALLBACK(on_adicionar_produto), pdv_data);
+    gtk_grid_attach(GTK_GRID(grid), btn_adicionar, 0, 1, 1, 1);
 
-    if (btn_add)   g_signal_connect(btn_add, "clicked", G_CALLBACK(on_adicionar_produto), pdv_data);
-    if (btn_final) g_signal_connect(btn_final, "clicked", G_CALLBACK(on_finalizar_venda), pdv_data);
-    if (btn_admin) g_signal_connect(btn_admin, "clicked", G_CALLBACK(on_abrir_admin), NULL);
+    GtkWidget *btn_finalizar = gtk_button_new_with_label("💳 Finalizar Venda");
+    g_signal_connect(btn_finalizar, "clicked", G_CALLBACK(on_finalizar_venda), pdv_data);
+    gtk_grid_attach(GTK_GRID(grid), btn_finalizar, 1, 1, 1, 1);
+
+    GtkWidget *btn_nova_venda = gtk_button_new_with_label("🔄 Nova Venda");
+    g_signal_connect(btn_nova_venda, "clicked", G_CALLBACK(on_nova_venda), pdv_data);
+    gtk_grid_attach(GTK_GRID(grid), btn_nova_venda, 2, 1, 1, 1);
+
+    GtkWidget *btn_admin = gtk_button_new_with_label("⚙️ Administração");
+    g_signal_connect(btn_admin, "clicked", G_CALLBACK(on_abrir_admin), NULL);
+    gtk_grid_attach(GTK_GRID(grid), btn_admin, 3, 1, 1, 1);
+
+    // Linha 2: Total
+    pdv_data->label_total = gtk_label_new("Total: R$ 0.00");
+    gtk_grid_attach(GTK_GRID(grid), pdv_data->label_total, 0, 2, 4, 1);
+
+    // Linha 3: Forma de Pagamento
+    GtkWidget *label_pgto = gtk_label_new("Pagamento:");
+    gtk_grid_attach(GTK_GRID(grid), label_pgto, 0, 3, 1, 1);
+    
+    pdv_data->combo_pgto = gtk_combo_box_new();
+    preencher_combo_pagamento(GTK_COMBO_BOX(pdv_data->combo_pgto));
+    gtk_grid_attach(GTK_GRID(grid), pdv_data->combo_pgto, 1, 3, 3, 1);
+
+    // Linha 4: Área de log (TextView com Scroll)
+    GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_box_pack_start(GTK_BOX(vbox), scrolled, TRUE, TRUE, 5);
+
+    pdv_data->text_view_log = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(pdv_data->text_view_log), FALSE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(pdv_data->text_view_log), GTK_WRAP_WORD);
+    gtk_container_add(GTK_CONTAINER(scrolled), pdv_data->text_view_log);
 
     // Mensagem inicial
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(pdv_data->text_view_log));
-    GtkTextIter it;
-    gtk_text_buffer_get_end_iter(buffer, &it);
-    gtk_text_buffer_insert(buffer, &it, "🖥️ NexusFiscal PDV iniciado!\nConecte-se ao servidor local para começar.\n", -1);
+    GtkTextIter iter;
+    gtk_text_buffer_get_end_iter(buffer, &iter);
+    gtk_text_buffer_insert(buffer, &iter, "🖥️ NexusFiscal PDV iniciado!\nConecte-se ao servidor local para começar.\n", -1);
 
-    g_object_unref(builder);
+    gtk_widget_show_all(window);
     return window;
 }
