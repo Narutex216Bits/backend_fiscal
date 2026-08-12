@@ -3,9 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include "interface.h"
+#include "interface.h"   // <-- ESSENCIAL
 #include "api.h"
 #include "config.h"
+
+// ... resto do código (mantenha igual)
 
 // Variável global para a URL do servidor (dinâmica)
 char g_server_url[512] = "http://localhost:8000";
